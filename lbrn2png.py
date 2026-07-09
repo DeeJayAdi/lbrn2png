@@ -8,6 +8,7 @@ Usage:
 """
 
 import sys
+import os
 import re
 import argparse
 import math
@@ -69,6 +70,8 @@ def parse_cut_settings(root):
 
 def layer_mode(cut_settings, cut_index):
     info = cut_settings.get(str(cut_index))
+    if info and info.get('type') == 'Tool':
+        return 'tool'   # T1/T2: counted in bounds, never drawn
     if info and info.get('type') == 'Scan':
         return 'fill'
     return 'cut'
@@ -200,16 +203,19 @@ def collect(element, cut_settings, world_mat, shapes):
         backup = element.find('BackupPath')
         if backup is not None:
             bxf = backup.find('XForm')
-            bworld = parse_xform(bxf.text) if bxf is not None else [1, 0, 0, 1, 0, 0]
+            # BackupPath XForm is in the parent's coordinate space (mirrors the
+            # Text's own XForm), so compose with the parent world matrix, not cur
+            blocal = parse_xform(bxf.text) if bxf is not None else local
             bmode = layer_mode(cut_settings, backup.get('CutIndex', cut_index))
-            add_path(backup, bworld, bmode, shapes)
+            add_path(backup, compose(world_mat, blocal), bmode, shapes)
 
     elif stype == 'Rect':
-        x = float(element.get('X', element.get('x', 0)))
-        y = float(element.get('Y', element.get('y', 0)))
         w = float(element.get('W', element.get('w', 1)))
         h = float(element.get('H', element.get('h', 1)))
-        corners = [(x, y), (x+w, y), (x+w, y+h), (x, y+h)]
+        # lbrn2 rects are centered on their XForm origin
+        x = float(element.get('X', element.get('x', -w/2)))
+        y = float(element.get('Y', element.get('y', -h/2)))
+        corners = [(x, y), (x+w, y), (x+w, y+h), (x, y+h), (x, y)]
         shapes.append({'kind': 'subpaths',
                         'subpaths': [[tpt(cur, px, py) for px, py in corners]],
                         'mode': mode})
@@ -313,7 +319,8 @@ def render(shapes, output_path, px_per_mm=DEFAULT_PX_PER_MM,
 def main():
     ap = argparse.ArgumentParser(description='LightBurn .lbrn2 -> JPEG/PNG converter (engraving = fill)')
     ap.add_argument('input',  help='Input file (.lbrn2 / .lbrn)')
-    ap.add_argument('output', help='Output file (.jpg / .png)')
+    ap.add_argument('output', nargs='?', default=None,
+                    help='Output file (.jpg / .png); default: input file next to it with .png extension')
     ap.add_argument('--dpi', type=int, default=DEFAULT_PX_PER_MM,
                     help=f'Pixels per mm (default {DEFAULT_PX_PER_MM})')
     ap.add_argument('--margin', type=float, default=MARGIN_MM,
@@ -323,10 +330,14 @@ def main():
                          f'1 = fastest, 2-3 = smoother edges')
     args = ap.parse_args()
 
+    output = args.output
+    if output is None:
+        output = os.path.splitext(args.input)[0] + '.png'
+
     print(f"Loading: {args.input}")
     shapes = parse_lbrn2(args.input)
     print(f"Shapes found: {len(shapes)}")
-    render(shapes, args.output, px_per_mm=args.dpi,
+    render(shapes, output, px_per_mm=args.dpi,
            margin_mm=args.margin, supersample=args.supersample)
 
 
